@@ -38,7 +38,14 @@ SHOW_SLUG = os.environ.get("SHOW_SLUG", "").strip()
 if SHOW_SLUG.lower() == "all":
     SHOW_SLUG = ""
 REPAIR_DATES = os.environ.get("REPAIR_DATES", "").lower() in ("1", "true", "yes")
-REPAIR_WORKERS = max(1, int(os.environ.get("REPAIR_WORKERS", "8")))
+REPAIR_WORKERS = max(1, int(os.environ.get("REPAIR_WORKERS", "2")))
+REPAIR_BATCH_DELAY = max(0, int(os.environ.get("REPAIR_BATCH_DELAY", "3")))
+# Optional comma-separated YYYY-MM-DD dates to repair; useful when only a
+# cluster of known-bad dates needs refetching instead of the whole catalogue.
+REPAIR_ONLY_DATES = {
+    d.strip() for d in os.environ.get("REPAIR_ONLY_DATES", "").split(",")
+    if d.strip()
+}
 SHOWS = [s for s in CFG["shows"] if not SHOW_SLUG or s["slug"] == SHOW_SLUG]
 ALLOW_FAILURES = os.environ.get("ALLOW_FAILURES", "").lower() in ("1", "true", "yes")
 MAX_WORKERS = max(1, int(os.environ.get("MAX_WORKERS", "4")))
@@ -570,6 +577,8 @@ def save_progress(show, eps, seen, sf, seen_sf, checkpoint=True):
 
 def main():
     failed = 0
+    show_errors = 0
+    repair_failures = 0
     summary = []
     for show in SHOWS:
         slug = show["slug"]
@@ -591,74 +600,65 @@ def main():
             seen_sf, seen = load_seen(show, eps)
 
             if REPAIR_DATES:
-                # Read the uploadDate JSON-LD field from each watch page. This
-                # is lighter and far more reliable than yt-dlp metadata calls,
-                # and it never downloads audio.
+                # Watch pages are served with HTTP 429 to CI IPs, so use only
+                # yt-dlp metadata (-J, no audio download). Work in small
+                # batches, save after each one, and push checkpoints so a
+                # rate-limit interruption cannot lose the fixes already made.
                 by_id = {e["id"]: e for e in eps}
+                if REPAIR_ONLY_DATES:
+                    target = [e for e in eps
+                              if e.get("pub", "")[:10] in REPAIR_ONLY_DATES]
+                    print(f"[{slug}] limiting date repair to "
+                          f"{len(target)} episodes on {sorted(REPAIR_ONLY_DATES)}")
+                else:
+                    target = eps
 
                 def fetch_date(ep):
                     vid = ep["id"]
                     url = f"https://www.youtube.com/watch?v={vid}"
-                    page_error = ""
-                    try:
-                        req = urllib.request.Request(
-                            url,
-                            headers={"User-Agent": "Mozilla/5.0 (compatible; podcast-feed-repair)"},
-                        )
-                        with urllib.request.urlopen(req, timeout=20) as resp:
-                            html = resp.read().decode("utf-8", "ignore")
-                        m = re.search(r'"uploadDate"\s*:\s*"([^"]+)"', html)
-                        if not m:
-                            raise ValueError("uploadDate not found in watch page")
-                        pub = datetime.datetime.fromisoformat(
-                            m.group(1)
-                        ).astimezone(datetime.timezone.utc).isoformat()
-                        return vid, pub
-                    except Exception as ex:
-                        page_error = str(ex)
-
-                    # CI IPs are sometimes served a stripped watch page. Fall
-                    # back to yt-dlp metadata, which worked for most videos.
                     try:
                         meta = run_retry(
                             ytdlp_base() + ["-J", "--skip-download", url],
                             attempts=3,
-                            delay=5,
+                            delay=8,
                             capture_output=True,
                         )
-                        m = json.loads(meta.stdout)
-                        pub = entry_pub(m)
+                        pub = entry_pub(json.loads(meta.stdout))
                         if pub:
                             return vid, pub
                         raise ValueError("no upload date in yt-dlp metadata")
                     except Exception as ex:
-                        print(
-                            f"[{slug}] {vid} date lookup failed "
-                            f"(page: {page_error}; yt-dlp: {ex})",
-                            file=sys.stderr,
-                        )
+                        print(f"[{slug}] {vid} date lookup failed: {ex}",
+                              file=sys.stderr)
                         return vid, None
 
-                fixed, failed = 0, 0
-                with concurrent.futures.ThreadPoolExecutor(
-                    max_workers=REPAIR_WORKERS
-                ) as pool:
-                    for vid, pub in pool.map(fetch_date, eps):
-                        ep = by_id[vid]
-                        if not pub:
-                            failed += 1
-                            continue
-                        if ep.get("pub") != pub:
-                            ep["pub"] = pub
-                            fixed += 1
-                eps.sort(key=lambda e: e["pub"], reverse=True)
-                sf.write_text(json.dumps(eps, indent=1))
-                feed_dir(slug).mkdir(parents=True, exist_ok=True)
-                (feed_dir(slug) / "feed.xml").write_text(build_feed(show, eps))
+                fixed, lookup_failures = 0, 0
+                batch_size = REPAIR_WORKERS * 10
+                for start in range(0, len(target), batch_size):
+                    batch = target[start:start + batch_size]
+                    with concurrent.futures.ThreadPoolExecutor(
+                        max_workers=REPAIR_WORKERS
+                    ) as pool:
+                        for vid, pub in pool.map(fetch_date, batch):
+                            ep = by_id[vid]
+                            if not pub:
+                                lookup_failures += 1
+                                continue
+                            if ep.get("pub") != pub:
+                                ep["pub"] = pub
+                                fixed += 1
+                    eps.sort(key=lambda e: e["pub"], reverse=True)
+                    save_progress(show, eps, seen, sf, seen_sf)
+                    print(f"[{slug}] date repair progress: "
+                          f"{min(start + batch_size, len(target))}/{len(target)} "
+                          f"({fixed} corrected, {lookup_failures} failed)")
+                    time.sleep(REPAIR_BATCH_DELAY)
                 row["feed_count"] = len(feed_episodes(eps))
                 row["kept"] = len(eps)
+                repair_failures += lookup_failures
                 print(f"repaired {fixed} dates for {slug} "
-                      f"({failed} metadata failures, {row['feed_count']} in feed)")
+                      f"({lookup_failures} metadata failures, "
+                      f"{row['feed_count']} in feed)")
                 continue
 
             # Only the newest SCAN_N videos are scanned. Nothing older can
@@ -737,6 +737,7 @@ def main():
                   f"({row['kept']} kept in state)")
         except Exception as ex:
             failed += 1
+            show_errors += 1
             row["show_error"] = str(ex)
             print(f"FAILED show {slug}: {ex}", file=sys.stderr)
         finally:
@@ -744,9 +745,16 @@ def main():
 
     build_index()
     write_summary(summary)
-    # Backfill runs report individual video failures but still let the chain
-    # continue; the regular scheduled run stays strict.
-    sys.exit(1 if failed and not ALLOW_FAILURES else 0)
+    # Let the workflow self-disable only when every requested date was fixed.
+    if REPAIR_DATES and repair_failures == 0 and not show_errors:
+        marker = os.environ.get("REPAIR_CLEAN_FILE", "")
+        if marker:
+            pathlib.Path(marker).write_text("clean\n")
+    # An individual video can fail for transient reasons (429, network hiccup)
+    # and is simply retried by the next 15-minute run; it is reported in the
+    # job summary but must not turn the whole scheduled job red. Only a failure
+    # that breaks the show itself (feed write, channel scan) fails the job.
+    sys.exit(1 if show_errors and not ALLOW_FAILURES else 0)
 
 
 if __name__ == "__main__":

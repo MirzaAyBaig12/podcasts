@@ -8,6 +8,11 @@ on:
         required: false
         default: all
         type: string
+      dates:
+        description: "Only repair these dates (comma-separated YYYY-MM-DD); blank = all"
+        required: false
+        default: "2026-11-24,2026-11-25"
+        type: string
 
 permissions:
   contents: write
@@ -45,7 +50,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPAIR_DATES: "1"
-          REPAIR_WORKERS: "4"
+          REPAIR_WORKERS: "2"
+          REPAIR_BATCH_DELAY: "3"
+          ALLOW_FAILURES: "1"
+          REPAIR_ONLY_DATES: ${{ inputs.dates }}
+          REPAIR_CLEAN_FILE: /tmp/repair-clean
           SHOW_SLUG: ${{ inputs.show }}
           SCAN_N: "10000"
         run: python scripts/update.py
@@ -59,4 +68,9 @@ jobs:
         if: success()
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh workflow disable repair-dates.yml --repo "$GITHUB_REPOSITORY"
+        run: |
+          if [ -f /tmp/repair-clean ]; then
+            gh workflow disable repair-dates.yml --repo "$GITHUB_REPOSITORY"
+          else
+            echo "Some dates could not be looked up; keeping the workflow enabled for a retry."
+          fi
