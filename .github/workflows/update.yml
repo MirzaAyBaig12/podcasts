@@ -31,7 +31,9 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq imagemagick ffmpeg
-          python -m pip install -U "yt-dlp[default]"
+          # Pinned: yt-dlp 2026.12.06 has a cookie-handling regression
+          # (a logged-in session yields no downloadable formats).
+          python -m pip install "yt-dlp[default]==2026.11.23"
           yt-dlp --version
 
       - name: Write cookies (optional, only if the YT_COOKIES secret exists)
