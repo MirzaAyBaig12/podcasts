@@ -75,6 +75,15 @@ def run(cmd, **kw):
     return subprocess.run(cmd, check=True, text=True, **kw)
 
 
+def error_tail(ex, n=8):
+    """Last few non-empty output lines from a failed command, for the logs."""
+    text = f"{getattr(ex, 'stderr', '') or ''}\n{getattr(ex, 'stdout', '') or ''}"
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    if lines:
+        return " | ".join(lines[-n:])
+    return f"exit status {getattr(ex, 'returncode', '?')}"
+
+
 def run_retry(cmd, attempts=3, delay=5, **kw):
     """Run a command, retrying transient failures without hiding output."""
     kw.setdefault("text", True)
@@ -113,7 +122,7 @@ def entry_pub(entry):
     return None
 
 
-def ytdlp_base():
+def ytdlp_base(use_cookies=True):
     # An explicit socket timeout prevents one hung YouTube request from
     # stalling an entire backfill run until the workflow timeout.
     args = ["yt-dlp", "--no-warnings", "--socket-timeout", "20",
@@ -122,7 +131,7 @@ def ytdlp_base():
     if shutil.which("node") and not shutil.which("deno"):
         args += ["--js-runtimes", "node"]
     cookies = ROOT / "cookies.txt"
-    if cookies.exists():
+    if use_cookies and cookies.exists():
         args += ["--cookies", str(cookies)]
     return args
 
@@ -281,37 +290,48 @@ def make_episode(show, vid, tmp):
         print(f"[{slug}] {vid} already has a release; skipping download")
         return None
     link = f"https://www.youtube.com/watch?v={vid}"
+    cmd_tail = [
+        "-f", "bestaudio[ext=m4a]/bestaudio/best",
+        "-x", "--audio-format", "m4a",
+        "--write-info-json",
+        "-o", str(tmp / "%(id)s.%(ext)s"),
+        link,
+    ]
+    done = False
+    last_error = None
     for attempt in range(1, DOWNLOAD_RETRIES + 1):
         if release_exists(tag):
             print(f"[{slug}] {vid} already has a release; skipping download")
             return None
-        try:
-            run_retry(
-                ytdlp_base()
-                + [
-                    "-f", "bestaudio[ext=m4a]/bestaudio/best",
-                    "-x", "--audio-format", "m4a",
-                    "--write-info-json",
-                    "-o", str(tmp / "%(id)s.%(ext)s"),
-                    link,
-                ],
-                attempts=1,
-                capture_output=True,
-            )
+        # Try the authenticated session first, then anonymous. YouTube
+        # occasionally rejects the cookie-session request for a perfectly
+        # public video (typically its HLS formats) while the anonymous
+        # request succeeds, and vice versa for age-restricted uploads.
+        for use_cookies in (True, False):
+            try:
+                run_retry(ytdlp_base(use_cookies) + cmd_tail,
+                          attempts=1, capture_output=True)
+                done = True
+                break
+            except subprocess.CalledProcessError as ex:
+                text = f"{ex.stdout or ''} {ex.stderr or ''}".lower()
+                if any(h in text for h in MEMBER_ONLY_ERR):
+                    raise MemberOnlyError(vid) from ex
+                last_error = ex
+                print(
+                    f"[{slug}] {vid} download failed ("
+                    f"{'with' if use_cookies else 'without'} cookies, "
+                    f"attempt {attempt}): {error_tail(ex)}",
+                    file=sys.stderr,
+                )
+                for partial in tmp.glob(f"{vid}.*"):
+                    partial.unlink(missing_ok=True)
+        if done:
             break
-        except subprocess.CalledProcessError as ex:
-            text = f"{ex.stdout or ''} {ex.stderr or ''}".lower()
-            if any(h in text for h in MEMBER_ONLY_ERR):
-                raise MemberOnlyError(vid) from ex
-            if attempt >= DOWNLOAD_RETRIES:
-                raise
-            print(
-                f"[{slug}] {vid} download failed (attempt {attempt}), retrying",
-                file=sys.stderr,
-            )
-            for partial in tmp.glob(f"{vid}.*"):
-                partial.unlink(missing_ok=True)
+        if attempt < DOWNLOAD_RETRIES:
             time.sleep(DOWNLOAD_DELAY * attempt)
+    if not done:
+        raise last_error
     info = json.loads((tmp / f"{vid}.info.json").read_text())
     audio = tmp / f"{vid}.m4a"
 
@@ -488,6 +508,8 @@ def download_one(show, entry):
         return vid, make_episode(show, vid, tmp), None
     except MemberOnlyError:
         return vid, None, "member-only"
+    except subprocess.CalledProcessError as ex:
+        return vid, None, error_tail(ex)
     except Exception as ex:  # reported by the main thread; never kills a worker
         return vid, None, str(ex)
     finally:
