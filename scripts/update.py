@@ -297,21 +297,33 @@ def make_episode(show, vid, tmp):
         "-o", str(tmp / "%(id)s.%(ext)s"),
         link,
     ]
+    # YouTube applies its "confirm you're not a bot" check per video, and which
+    # player client triggers it varies by video and by IP. Rotating through the
+    # clients (and the cookie/anonymous session) gets past it in practice.
+    combos = [
+        (True, None),
+        (False, None),
+        (True, "tv_embedded"),
+        (False, "mweb"),
+        (True, "android_vr"),
+        (False, "web_safari"),
+    ]
     done = False
     last_error = None
     for attempt in range(1, DOWNLOAD_RETRIES + 1):
         if release_exists(tag):
             print(f"[{slug}] {vid} already has a release; skipping download")
             return None
-        # Try the authenticated session first, then anonymous. YouTube
-        # occasionally rejects the cookie-session request for a perfectly
-        # public video (typically its HLS formats) while the anonymous
-        # request succeeds, and vice versa for age-restricted uploads.
-        for use_cookies in (True, False):
+        for use_cookies, client in combos:
+            cmd = ytdlp_base(use_cookies)
+            if client:
+                cmd += ["--extractor-args", f"youtube:player_client={client}"]
             try:
-                run_retry(ytdlp_base(use_cookies) + cmd_tail,
-                          attempts=1, capture_output=True)
+                run_retry(cmd + cmd_tail, attempts=1, capture_output=True)
                 done = True
+                print(f"[{slug}] {vid} downloaded with "
+                      f"{'cookies' if use_cookies else 'no cookies'}, "
+                      f"client {client or 'default'}")
                 break
             except subprocess.CalledProcessError as ex:
                 text = f"{ex.stdout or ''} {ex.stderr or ''}".lower()
@@ -321,7 +333,8 @@ def make_episode(show, vid, tmp):
                 print(
                     f"[{slug}] {vid} download failed ("
                     f"{'with' if use_cookies else 'without'} cookies, "
-                    f"attempt {attempt}): {error_tail(ex)}",
+                    f"client {client or 'default'}, attempt {attempt}): "
+                    f"{error_tail(ex, 1)}",
                     file=sys.stderr,
                 )
                 for partial in tmp.glob(f"{vid}.*"):
