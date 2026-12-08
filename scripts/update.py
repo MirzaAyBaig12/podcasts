@@ -539,12 +539,11 @@ def commit_checkpoint(slug):
          "41898282+github-actions[bot]@users.noreply.github.com"],
         cwd=ROOT, check=False, capture_output=True, text=True,
     )
-    files = [
-        f"state/{slug}.json",
-        f"seen/{slug}.json",
-        f"feeds/{slug}/feed.xml",
-    ]
-    subprocess.run(["git", "add", *files], cwd=ROOT, check=False,
+    # Stage everything: a previous show's post-processing (prune/sort) can
+    # leave its state file dirty after its own checkpoint. Leaving it
+    # uncommitted makes `git pull --rebase` below refuse to run, which used to
+    # fail the whole job. cookies.txt is gitignored, so secrets are not staged.
+    subprocess.run(["git", "add", "-A"], cwd=ROOT, check=False,
                    capture_output=True, text=True)
     if subprocess.run(["git", "diff", "--cached", "--quiet"], cwd=ROOT).returncode == 0:
         return
