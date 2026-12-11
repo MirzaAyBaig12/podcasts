@@ -1,0 +1,54 @@
+name: Notify Podcast Index
+
+# Ask Podcast Index to recrawl a feed as soon as its RSS file changes.
+# Without this, new episodes wait for the index's normal polling schedule,
+# which can be hours (sometimes days) behind.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "feeds/*/feed.xml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Bursts of feed commits (e.g. a backfill) collapse into one notification:
+# each new push cancels the waiting job, and only the last push notifies.
+concurrency:
+  group: podcastindex-notify
+  cancel-in-progress: true
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Request recrawl of changed feeds
+        run: |
+          ua="MirzaPodcasts/1.0 (+https://github.com/MirzaAyBaig12/podcasts)"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            changed=$(ls feeds/*/feed.xml)
+          else
+            # GitHub Pages serves feeds from a CDN with max-age=600, so give
+            # it a moment to publish the commit before the index fetches.
+            sleep 120
+            changed=$(git diff --name-only HEAD^ HEAD -- 'feeds/*/feed.xml' || true)
+          fi
+          if [ -z "$changed" ]; then
+            echo "no feed changes to announce"
+            exit 0
+          fi
+          for f in $changed; do
+            slug=$(echo "$f" | cut -d/ -f2)
+            url="https://mirzaaybaig12.github.io/podcasts/feeds/$slug/feed.xml"
+            encoded=$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$url")
+            echo "notifying $url"
+            curl -sS --max-time 30 -A "$ua" \
+              "https://api.podcastindex.org/api/1.0/hub/pubnotify?url=$encoded"
+            echo
+          done
