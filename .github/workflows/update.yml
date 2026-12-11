@@ -29,8 +29,18 @@ jobs:
 
       - name: Install yt-dlp, ImageMagick, ffmpeg
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq imagemagick ffmpeg
+          # ubuntu-latest normally ships ffmpeg and ImageMagick, but apt
+          # mirrors occasionally serve a stale index ("Unable to locate
+          # package"). Treat apt as a best-effort fallback instead of letting
+          # that transient miss fail the whole run.
+          sudo apt-get update -qq || true
+          sudo apt-get install -y -qq imagemagick ffmpeg || true
+          if ! command -v ffmpeg >/dev/null; then
+            echo "::error::ffmpeg is not available on this runner"
+            exit 1
+          fi
+          command -v magick >/dev/null || command -v convert >/dev/null \
+            || echo "ImageMagick not found; covers must already exist"
           # Pinned: yt-dlp 2026.12.06 has a cookie-handling regression
           # (a logged-in session yields no downloadable formats).
           python -m pip install "yt-dlp[default]==2026.11.23"
