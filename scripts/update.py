@@ -714,8 +714,15 @@ def main():
             print(f"{len(entries)} scanned, {len(todo)} not yet in state")
 
             # Existing releases are restored from metadata only (no download).
-            restore = [e for e in todo if e["id"] in seen]
-            downloads = [e for e in todo if e["id"] not in seen]
+            # A restore is only possible when the release still has its m4a
+            # asset; if the release was deleted, treat the episode as a
+            # download so it isn't stranded in seen/ forever.
+            restore, downloads = [], []
+            for e in todo:
+                if e["id"] in seen and release_asset(show, e["id"]):
+                    restore.append(e)
+                else:
+                    downloads.append(e)
             for e in restore:
                 vid = e["id"]
                 ep = episode_from_release(show, vid, e)
