@@ -227,6 +227,19 @@ def release_exists(tag):
     return r.returncode == 0
 
 
+def release_asset(show, vid):
+    """Return the m4a asset dict for an existing release, or None."""
+    tag = f"{show['slug']}-yt-{vid}"
+    r = subprocess.run(
+        ["gh", "release", "view", tag, "--repo", REPO, "--json", "name,assets"],
+        capture_output=True, text=True,
+    )
+    if r.returncode != 0:
+        return None
+    d = json.loads(r.stdout)
+    return next((a for a in d.get("assets", []) if a["name"].endswith(".m4a")), None)
+
+
 def episode_from_release(show, vid, entry=None):
     """Rebuild state from an existing release using real YouTube metadata."""
     tag = f"{show['slug']}-yt-{vid}"
