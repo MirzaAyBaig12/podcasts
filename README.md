@@ -5,8 +5,8 @@ Three independent podcast feeds generated from YouTube channels, hosted on GitHu
 ## Feeds
 
 - Pente Patrol Star Wars — `https://mirzaaybaig12.github.io/podcasts/feeds/pente-patrol/feed.xml`
-- Fantasy Folklore — `https://mirzaaybaig12.github.io/podcasts/feeds/fantasy-folklore/feed.xml`
-- The Star Wars Galaxy — `https://mirzaaybaig12.github.io/podcasts/feeds/star-wars-galaxy/feed.xml`
+- Fantasy Folklore — `https://mirzaaybaig12.github.io/podcasts/feeds/fantasy-yt/feed.xml`
+- The Star Wars Galaxy — `https://mirzaaybaig12.github.io/podcasts/feeds/swg/feed.xml`
 
 Landing page: `https://mirzaaybaig12.github.io/podcasts/`. Each show has its own cover, feed and state; nothing is shared between shows except the workflow.
 
