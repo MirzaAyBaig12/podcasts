@@ -8,7 +8,8 @@
   "art_size": 1400,
   "shows": [
     {
-      "slug": "ppsw",
+      "slug": "pente-patrol",
+      "tag_slug": "ppsw",
       "channel_url": "https://www.youtube.com/@pentepatrolstarwars/videos",
       "title": "Pente Patrol Star Wars",
       "description": "Star Wars Stories For Every Fan ❤️",

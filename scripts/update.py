@@ -229,7 +229,7 @@ def release_exists(tag):
 
 def release_asset(show, vid):
     """Return the m4a asset dict for an existing release, or None."""
-    tag = f"{show['slug']}-yt-{vid}"
+    tag = f"{show.get('tag_slug', show['slug'])}-yt-{vid}"
     r = subprocess.run(
         ["gh", "release", "view", tag, "--repo", REPO, "--json", "name,assets"],
         capture_output=True, text=True,
@@ -242,7 +242,7 @@ def release_asset(show, vid):
 
 def episode_from_release(show, vid, entry=None):
     """Rebuild state from an existing release using real YouTube metadata."""
-    tag = f"{show['slug']}-yt-{vid}"
+    tag = f"{show.get('tag_slug', show['slug'])}-yt-{vid}"
     r = subprocess.run(
         ["gh", "release", "view", tag, "--repo", REPO,
          "--json", "name,assets"],
@@ -297,7 +297,7 @@ def episode_from_release(show, vid, entry=None):
 
 def make_episode(show, vid, tmp):
     slug = show["slug"]
-    tag = f"{slug}-yt-{vid}"
+    tag = f"{show.get('tag_slug', slug)}-yt-{vid}"
     # Never download an episode that already has a release.
     if release_exists(tag):
         print(f"[{slug}] {vid} already has a release; skipping download")
